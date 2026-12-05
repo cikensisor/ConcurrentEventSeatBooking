@@ -1,6 +1,10 @@
-import java.sql.Array;
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 public class BookingService {
     private final Event event;
@@ -17,16 +21,97 @@ public class BookingService {
         }
     }
 
+    // Book one seat. Kept so existing code (BookingTask) still works; it reuses bookSeats.
     public synchronized Booking bookingSeat(String customerName, int seatNumber)
             throws InvalidBookingException{
-        validateSeat(seatNumber);
-        if(!availableSeats.contains(seatNumber)){
-            throw new InvalidBookingException("Seat "+seatNumber+" is already booked.");
-        }
-        availableSeats.remove(Integer.valueOf(seatNumber));
+        return bookSeats(customerName, List.of(seatNumber)).get(0);
+    }
 
-        Booking booking = new Booking(customerName,seatNumber);
-        bookings.add(booking);
+    // Book several seats for one customer, all-or-nothing.
+    // Thread safety: the method is synchronized, so checking that every seat is free
+    // and then booking them happens as ONE atomic step. No other thread can book
+    // one of these seats in between the check and the booking.
+    public synchronized List<Booking> bookSeats(String customerName, List<Integer> seatNumbers)
+            throws InvalidBookingException {
+        if (seatNumbers == null || seatNumbers.isEmpty()) {
+            throw new InvalidBookingException("No seat numbers were given.");
+        }
+
+        // Step 1: check every seat first and collect all problems
+        List<String> problems = new ArrayList<>();
+        List<Integer> checkedSeats = new ArrayList<>();
+
+        for (int seatNumber : seatNumbers) {
+            if (checkedSeats.contains(seatNumber)) {
+                problems.add(seatNumber + " (entered more than once)");
+            } else if (seatNumber < 1 || seatNumber > event.getTotalSeats()) {
+                problems.add(seatNumber + " (invalid, valid seats are 1 to " + event.getTotalSeats() + ")");
+            } else if (!availableSeats.contains(seatNumber)) {
+                problems.add(seatNumber + " (already booked)");
+            }
+            checkedSeats.add(seatNumber);
+        }
+
+        // Step 2: if any seat has a problem, book nothing
+        if (!problems.isEmpty()) {
+            throw new InvalidBookingException("No seats were booked. Problem seat(s): "
+                    + String.join(", ", problems));
+        }
+
+        // Step 3: every seat is fine, so book them all with the same booking time
+        LocalDateTime bookedAt = LocalDateTime.now();
+        List<Booking> newBookings = new ArrayList<>();
+
+        for (int seatNumber : seatNumbers) {
+            availableSeats.remove(Integer.valueOf(seatNumber));
+
+            Booking booking = new Booking(customerName, seatNumber, bookedAt, Event.SEAT_PRICE);
+            bookings.add(booking);
+            newBookings.add(booking);
+        }
+        return newBookings;
+    }
+
+    // Find the booking of this customer for this seat (used to show it before cancelling).
+    // Throws InvalidBookingException if the seat is invalid, not booked, or booked by someone else.
+    public synchronized Booking findCustomerBooking(String customerName, int seatNumber)
+            throws InvalidBookingException {
+        validateSeat(seatNumber);
+
+        Booking found = null;
+        for (Booking booking : bookings) {
+            if (booking.getSeatNumber() == seatNumber) {
+                found = booking;
+                break;
+            }
+        }
+
+        if (found == null) {
+            throw new InvalidBookingException("Seat " + seatNumber + " is not booked.");
+        }
+        if (!isSameCustomer(found.getCustomerName(), customerName)) {
+            throw new InvalidBookingException("Seat " + seatNumber
+                    + " is booked by a different customer. Only that customer can cancel it.");
+        }
+        return found;
+    }
+
+    // Cancel a booking and make the seat available again.
+    // Thread safety: synchronized makes "find the booking + remove it + return the seat"
+    // one atomic step, so two threads cannot cancel the same booking, and no thread
+    // can book the seat while it is half-cancelled.
+    // (Calling findCustomerBooking is fine: the thread already holds this lock,
+    // and Java locks are re-entrant.)
+    public synchronized Booking cancelBooking(String customerName, int seatNumber)
+            throws InvalidBookingException {
+        Booking booking = findCustomerBooking(customerName, seatNumber);
+
+        bookings.remove(booking);
+
+        // Put the seat back and keep the list in ascending order
+        availableSeats.add(seatNumber);
+        Collections.sort(availableSeats);
+
         return booking;
     }
 
@@ -35,27 +120,72 @@ public class BookingService {
         return new ArrayList<>(availableSeats);
     }
 
-    // returning or displaying the successfull booking records
+    // returning or displaying the successful booking records
     public synchronized List<Booking> getBookings(){
         return new ArrayList<>(bookings);
     }
 
-    // displaying the summery
+    // displaying the summary
     public synchronized void displaySummary() {
         System.out.println("\n========== EVENT SUMMARY ==========");
         System.out.println("Event: " + event.getEventName());
         System.out.println("Total seats: " + event.getTotalSeats());
         System.out.println("Available seats: " + availableSeats);
-        System.out.println("Successful bookings:");
+        System.out.println("Seats booked: " + bookings.size());
 
         if (bookings.isEmpty()) {
-            System.out.println("No bookings yet.");
-        } else {
-            for (Booking booking : bookings) {
-                System.out.println(booking);
-            }
+            System.out.println("\nNo bookings yet.");
+            System.out.println("TOTAL REVENUE: " + Event.formatRM(BigDecimal.ZERO));
+            System.out.println("===================================");
+            return;
         }
 
+        // Width of the name column = longest customer name (at least 8 characters)
+        int nameWidth = 8;
+        for (Booking booking : bookings) {
+            nameWidth = Math.max(nameWidth, booking.getCustomerName().length());
+        }
+
+        // 1. Table of all bookings
+        System.out.println("\n---------------- BOOKINGS ----------------");
+        String rowFormat = "%-5s  %-" + nameWidth + "s  %-19s  %s%n";
+        System.out.printf(rowFormat, "Seat", "Customer", "Booked at", "Price");
+        for (Booking booking : bookings) {
+            System.out.printf(rowFormat, booking.getSeatNumber(), booking.getCustomerName(),
+                    booking.getFormattedBookedAt(), Event.formatRM(booking.getPrice()));
+        }
+
+        // 2. Group bookings by customer (case-insensitive).
+        // LinkedHashMap keeps customers in the order they first booked.
+        Map<String, List<Booking>> bookingsByCustomer = new LinkedHashMap<>();
+        for (Booking booking : bookings) {
+            String key = booking.getCustomerName().trim().toLowerCase();
+            bookingsByCustomer.computeIfAbsent(key, k -> new ArrayList<>()).add(booking);
+        }
+
+        System.out.println("\n---------- AMOUNT PER CUSTOMER ----------");
+        BigDecimal totalRevenue = BigDecimal.ZERO;
+
+        for (List<Booking> customerBookings : bookingsByCustomer.values()) {
+            String displayName = customerBookings.get(0).getCustomerName();  // first spelling used
+            List<Integer> seats = new ArrayList<>();
+            BigDecimal customerTotal = BigDecimal.ZERO;
+
+            for (Booking booking : customerBookings) {
+                seats.add(booking.getSeatNumber());
+                customerTotal = customerTotal.add(booking.getPrice());
+            }
+            Collections.sort(seats);
+
+            System.out.printf("%-" + nameWidth + "s  Seats %-12s %d x %s = %s%n",
+                    displayName, seats, seats.size(),
+                    Event.formatRM(Event.SEAT_PRICE), Event.formatRM(customerTotal));
+
+            totalRevenue = totalRevenue.add(customerTotal);
+        }
+
+        // 3. Grand total for the event
+        System.out.println("TOTAL REVENUE: " + Event.formatRM(totalRevenue));
         System.out.println("===================================");
     }
 
@@ -66,5 +196,10 @@ public class BookingService {
                     + ". Valid seats are 1 to "
                     + event.getTotalSeats());
         }
+    }
+
+    // Compare two customer names, ignoring extra spaces and upper/lower case
+    private static boolean isSameCustomer(String name1, String name2) {
+        return name1.trim().equalsIgnoreCase(name2.trim());
     }
 }
