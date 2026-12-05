@@ -38,9 +38,9 @@ public class SeatBookingApplication {
                                 + "\n2. Submit concurrent bookings."
                                 + "\n3. View available seats."
                                 + "\n4. View confirmed bookings."
-                                + "\n5. Summary"
-                                + "\n6. Exit"
-                                + "\n7. Cancel a booking"
+                                + "\n5. Cancel a booking"
+                                + "\n6. Summary"
+                                + "\n7. Exit"
                                 + "\n============================================================"
                 );
 
@@ -135,17 +135,17 @@ public class SeatBookingApplication {
                         }
                     }
 
-                    // Case 5: Summary
-                    case 5 -> bookingService.displaySummary();
+                    // Case 5: Cancel a booking
+                    case 5 -> cancelBooking(bookingService, totalSeats);
 
-                    // Case 6: Exit
-                    case 6 -> {
+                    // Case 6: Summary
+                    case 6 -> bookingService.displaySummary();
+
+                    // Case 7: Exit
+                    case 7 -> {
                         isRunning = false;
                         System.out.println("Exiting application...");
                     }
-
-                    // Case 7: Cancel a booking
-                    case 7 -> cancelBooking(bookingService, totalSeats);
 
                     default -> System.out.println(
                             "Invalid menu choice. Please try again."
@@ -228,7 +228,7 @@ public class SeatBookingApplication {
         System.out.println("-------------------------------------------");
     }
 
-    // Option 7: cancel one booking after the customer confirms
+    // Option 5: cancel one booking after the customer confirms
     private static void cancelBooking(BookingService bookingService, int totalSeats) {
         String customerName = readRequiredText("Enter your name: ");
         int seatNumber = readInt("Enter seat number to cancel (1-" + totalSeats + "): ");
