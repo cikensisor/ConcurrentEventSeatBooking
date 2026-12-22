@@ -11,18 +11,22 @@ public class BookingTask implements Runnable {
 
     @Override
     public void run(){
+        String separator = "============================================================";
+        StringBuilder message = new StringBuilder();
+        message.append(separator).append("\n");
+
         try{
             Booking booking = bookingService.bookingSeat(customerName,seatNumber);
-            System.out.println("============================================================\n" +
-                    "Booking successful for "+customerName+".");
+            message.append("Booking successful for ").append(customerName)
+                    .append(". Seat ").append(booking.getSeatNumber())
+                    .append(" booked at ").append(booking.getFormattedBookedAt()).append(".\n");
         }catch (InvalidBookingException exception){
-            System.out.println("Booking failed for "+customerName+": "+exception.getMessage());
+            message.append("Booking failed for ").append(customerName)
+                    .append(": ").append(exception.getMessage()).append("\n");
         }
         finally {
-            System.out.println("Attempt ended!\n" +
-                    "============================================================");
+            message.append("Attempt ended!\n").append(separator);
+            System.out.println(message);
         }
-
-
     }
 }
