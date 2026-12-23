@@ -33,6 +33,11 @@ public class BookingService {
     // one of these seats in between the check and the booking.
     public synchronized List<Booking> bookSeats(String customerName, List<Integer> seatNumbers)
             throws InvalidBookingException {
+
+         if (customerName == null || customerName.isBlank())
+            {
+                throw new InvalidBookingException("Customer name cannot be empty.");
+            }       
         if (seatNumbers == null || seatNumbers.isEmpty()) {
             throw new InvalidBookingException("No seat numbers were given.");
         }
