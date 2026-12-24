@@ -50,44 +50,6 @@ public class SeatBookingApplication {
                     case 1 -> bookSeats(executor, bookingService, totalSeats);
 
                     // Case 2: Multiple concurrent bookings
-//                    case 2 -> {
-//                        int count = readInt("Number of booking requests: ");
-//
-//                        List<Future<?>> futures = new ArrayList<>();
-//                        List<String> customerNames = new ArrayList<>();
-//
-//                        // Submit all requests before waiting for results
-//                        for (int i = 1; i <= count; i++) {
-//                            System.out.println("\nRequest " + i);
-//
-//                            String customerName =
-//                                    readRequiredText("Enter your name: ");
-//
-//                            int seatNumber = readInt("Enter seat number (1-" + totalSeats + "): ");
-//                            customerNames.add(customerName);
-//                            futures.add(executor.submit(new BookingTask(bookingService, customerName, seatNumber)));
-//                            futures.get(i-1).get();
-//                        }
-//
-//                        System.out.println(
-//                                "\nAll requests submitted. Results:"
-//                        );
-
-                        // Collect results only after every task is submitted
-//                        for (int i = 0; i < futures.size(); i++) {
-//                            try {
-//                                Object result = futures.get(i).get();
-//
-//                                System.out.println(
-//                                        "Booking successful: " + result
-//                                );
-//                            } catch (ExecutionException e) {
-//                                System.out.println("Booking failed for "+futures.get(i).get()+e.getCause());
-//                            }
-//                        }
-//                    }
-
-                    // Case 2: Multiple concurrent bookings
                     case 2 -> {
                         // Use the safe input helpers, so letters or empty names never crash the app
                         String name1 = readRequiredText("Enter customer name: ");
@@ -229,7 +191,8 @@ public class SeatBookingApplication {
     }
 
     // Option 5: cancel one booking after the customer confirms
-    private static void cancelBooking(BookingService bookingService, int totalSeats) {
+    private static void cancelBooking(BookingService bookingService, int totalSeats)
+            throws InterruptedException {
         String customerName = readRequiredText("Enter your name: ");
         int seatNumber = readInt("Enter seat number to cancel (1-" + totalSeats + "): ");
 
@@ -246,12 +209,11 @@ public class SeatBookingApplication {
                 return;
             }
 
-            // cancelBooking checks everything again inside the lock, in case
-            // another thread changed the booking while we waited for the answer
-            Booking cancelled = bookingService.cancelBooking(customerName, seatNumber);
-            System.out.println("Cancelled: " + cancelled.getCustomerName() + ", seat "
-                    + cancelled.getSeatNumber() + ". Seat " + cancelled.getSeatNumber()
-                    + " is now available again.");
+            // Run the cancellation on its own thread, then wait for it before showing the menu
+            Thread cancellationThread = new Thread(
+                    new CancellationTask(bookingService, customerName, seatNumber), "Cancellation");
+            cancellationThread.start();
+            cancellationThread.join();
 
         } catch (InvalidBookingException e) {
             System.out.println("Cancellation failed: " + e.getMessage());

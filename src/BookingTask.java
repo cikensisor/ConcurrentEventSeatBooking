@@ -16,6 +16,9 @@ public class BookingTask implements Runnable {
         message.append(separator).append("\n");
 
         try{
+            // Simulate processing time (outside any synchronized method)
+            Thread.sleep(500);
+
             Booking booking = bookingService.bookingSeat(customerName,seatNumber);
             message.append("Booking successful for ").append(customerName)
                     .append(". Seat ").append(booking.getSeatNumber())
@@ -23,6 +26,10 @@ public class BookingTask implements Runnable {
         }catch (InvalidBookingException exception){
             message.append("Booking failed for ").append(customerName)
                     .append(": ").append(exception.getMessage()).append("\n");
+        }catch (InterruptedException exception){
+            // Restore the interrupt status so the caller knows this thread was interrupted
+            Thread.currentThread().interrupt();
+            message.append("Booking interrupted for ").append(customerName).append(".\n");
         }
         finally {
             message.append("Attempt ended!\n").append(separator);
