@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 public class SeatBookingApplication {
 
     private static final Scanner input = new Scanner(System.in);
+    private static final long PAYMENT_LIMIT_MILLIS = 180_000; // 3 minutes
 
     public static void main(String[] args) {
 
@@ -40,7 +41,8 @@ public class SeatBookingApplication {
                                 + "\n4. View confirmed bookings."
                                 + "\n5. Cancel a booking"
                                 + "\n6. Summary"
-                                + "\n7. Exit"
+                                + "\n7. Payment"
+                                + "\n8. Exit"
                                 + "\n============================================================"
                 );
 
@@ -92,7 +94,8 @@ public class SeatBookingApplication {
                             System.out.println("Confirmed bookings:");
 
                             for (Booking booking : bookings) {
-                                System.out.println(booking);
+                                String status = bookingService.isPaid(booking) ? "[PAID]" : "[UNPAID]";
+                                System.out.println(booking + " " + status);
                             }
                         }
                     }
@@ -103,8 +106,11 @@ public class SeatBookingApplication {
                     // Case 6: Summary
                     case 6 -> bookingService.displaySummary();
 
-                    // Case 7: Exit
-                    case 7 -> {
+                    // Case 7: Pay for all unpaid bookings
+                    case 7 -> payForBookings(bookingService);
+
+                    // Case 8: Exit
+                    case 8 -> {
                         isRunning = false;
                         System.out.println("Exiting application...");
                     }
@@ -163,31 +169,89 @@ public class SeatBookingApplication {
         try {
             // Wait for this booking before showing the menu again
             List<Booking> newBookings = future.get();
-            printReceipt(newBookings);
+
+            // Show what is due; payment is done later with option 7
+            List<Integer> seats = new ArrayList<>();
+            BigDecimal amountDue = BigDecimal.ZERO;
+            for (Booking booking : newBookings) {
+                seats.add(booking.getSeatNumber());
+                amountDue = amountDue.add(booking.getPrice());
+            }
+            System.out.println("Booked seat(s) " + seats + " for " + customerName + ".");
+            System.out.println("Amount due: " + Event.formatRM(amountDue)
+                    + ". Please pay using option 7 (Payment).");
         } catch (ExecutionException e) {
             // e.g. InvalidBookingException: a seat is taken or invalid, nothing was booked
             printBookingError(customerName, e);
         }
     }
 
-    // Print a receipt after a successful booking
-    private static void printReceipt(List<Booking> newBookings) {
-        Booking first = newBookings.get(0);   // all seats share the same customer and time
+    // Option 7: the customer pays for all their unpaid bookings at once.
+    // The 3-minute timer starts only now, not when the seats were booked.
+    private static void payForBookings(BookingService bookingService) throws InterruptedException {
+        String customerName = readRequiredText("Enter your name: ");
+        List<Booking> unpaid = bookingService.getUnpaidBookings(customerName);
 
+        if (unpaid.isEmpty()) {
+            System.out.println("You have no unpaid bookings.");
+            return;
+        }
+
+        // List the bookings to pay for and the total
+        System.out.println("\nUnpaid bookings:");
         List<Integer> seats = new ArrayList<>();
         BigDecimal total = BigDecimal.ZERO;
-        for (Booking booking : newBookings) {
+        for (Booking booking : unpaid) {
+            System.out.println("Seat " + booking.getSeatNumber() + "  booked at "
+                    + booking.getFormattedBookedAt() + "  " + Event.formatRM(booking.getPrice()));
             seats.add(booking.getSeatNumber());
             total = total.add(booking.getPrice());
         }
+        System.out.println("Total to pay: " + Event.formatRM(total));
 
-        System.out.println("\n----------------- RECEIPT -----------------");
-        System.out.println("Customer  : " + first.getCustomerName());
-        System.out.println("Seats     : " + seats);
-        System.out.println("Booked at : " + first.getFormattedBookedAt());
-        System.out.println("Amount    : " + seats.size() + " x " + Event.formatRM(Event.SEAT_PRICE)
-                + " = " + Event.formatRM(total));
-        System.out.println("-------------------------------------------");
+        // Start the countdown on its own thread
+        Thread timerThread = new Thread(
+                new PaymentTask(bookingService, unpaid, PAYMENT_LIMIT_MILLIS), "PaymentTimer");
+        timerThread.start();
+        System.out.println("You have 3 minutes to pay.");
+
+        // Ask until the account number is valid, or stop once the timer has finished
+        String accountNumber = null;
+        while (timerThread.isAlive()) {
+            System.out.print("Enter bank account number (8-16 digits): ");
+            String value = input.nextLine().trim();
+
+            if (!timerThread.isAlive()) {
+                break;   // time ran out while the customer was typing
+            }
+            if (value.matches("\\d{8,16}")) {
+                accountNumber = value;
+                break;
+            }
+            System.out.println("Invalid account number. Please enter 8 to 16 digits.");
+        }
+
+        // payBookings is all-or-nothing: false if the timer already cancelled the bookings
+        boolean paid = false;
+        if (accountNumber != null) {
+            paid = bookingService.payBookings(unpaid);
+        }
+
+        // Stop the timer thread and wait for it to finish
+        timerThread.interrupt();
+        timerThread.join();
+
+        if (paid) {
+            String lastFour = accountNumber.substring(accountNumber.length() - 4);
+            System.out.println("\n----------------- RECEIPT -----------------");
+            System.out.println("Customer   : " + unpaid.get(0).getCustomerName());
+            System.out.println("Seats      : " + seats);
+            System.out.println("Total paid : " + Event.formatRM(total));
+            System.out.println("Account    : ****" + lastFour);
+            System.out.println("-------------------------------------------");
+        } else {
+            System.out.println("Payment failed. Please make a new booking.");
+        }
     }
 
     // Option 5: cancel one booking after the customer confirms

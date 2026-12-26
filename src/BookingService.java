@@ -10,6 +10,7 @@ public class BookingService {
     private final Event event;
     private final List<Booking> bookings = new ArrayList<>();
     private final List<Integer> availableSeats = new ArrayList<>();
+    private final List<Booking> paidBookings = new ArrayList<>();
 
 
     public BookingService(Event event) {
@@ -112,12 +113,58 @@ public class BookingService {
         Booking booking = findCustomerBooking(customerName, seatNumber);
 
         bookings.remove(booking);
+        paidBookings.remove(booking);
 
         // Put the seat back and keep the list in ascending order
         availableSeats.add(seatNumber);
         Collections.sort(availableSeats);
 
         return booking;
+    }
+
+    // Check whether a booking has been paid
+    public synchronized boolean isPaid(Booking booking) {
+        return paidBookings.contains(booking);
+    }
+
+    // Return a new list of this customer's bookings that are not paid yet
+    public synchronized List<Booking> getUnpaidBookings(String customerName) {
+        List<Booking> unpaid = new ArrayList<>();
+        for (Booking booking : bookings) {
+            if (isSameCustomer(booking.getCustomerName(), customerName)
+                    && !paidBookings.contains(booking)) {
+                unpaid.add(booking);
+            }
+        }
+        return unpaid;
+    }
+
+    // Pay for several bookings, all-or-nothing.
+    // Thread safety: synchronized, so the payment timer cannot cancel a booking
+    // between the check and marking it as paid.
+    public synchronized boolean payBookings(List<Booking> toPay) {
+        for (Booking booking : toPay) {
+            if (!bookings.contains(booking) || paidBookings.contains(booking)) {
+                return false;   // a booking was cancelled or already paid: change nothing
+            }
+        }
+        paidBookings.addAll(toPay);
+        return true;
+    }
+
+    // Cancel the bookings in the list that still exist and are not paid.
+    // Returns the bookings that were actually cancelled.
+    public synchronized List<Booking> cancelUnpaidBookings(List<Booking> toCancel) {
+        List<Booking> cancelled = new ArrayList<>();
+        for (Booking booking : toCancel) {
+            if (bookings.contains(booking) && !paidBookings.contains(booking)) {
+                bookings.remove(booking);
+                availableSeats.add(booking.getSeatNumber());
+                cancelled.add(booking);
+            }
+        }
+        Collections.sort(availableSeats);
+        return cancelled;
     }
 
     // returning available seats
@@ -141,6 +188,7 @@ public class BookingService {
         if (bookings.isEmpty()) {
             System.out.println("\nNo bookings yet.");
             System.out.println("TOTAL REVENUE: " + Event.formatRM(BigDecimal.ZERO));
+            System.out.println("UNPAID AMOUNT: " + Event.formatRM(BigDecimal.ZERO));
             System.out.println("===================================");
             return;
         }
@@ -153,11 +201,12 @@ public class BookingService {
 
         // 1. Table of all bookings
         System.out.println("\n---------------- BOOKINGS ----------------");
-        String rowFormat = "%-5s  %-" + nameWidth + "s  %-19s  %s%n";
-        System.out.printf(rowFormat, "Seat", "Customer", "Booked at", "Price");
+        String rowFormat = "%-5s  %-" + nameWidth + "s  %-19s  %-10s  %s%n";
+        System.out.printf(rowFormat, "Seat", "Customer", "Booked at", "Price", "Status");
         for (Booking booking : bookings) {
+            String status = paidBookings.contains(booking) ? "Paid" : "Unpaid";
             System.out.printf(rowFormat, booking.getSeatNumber(), booking.getCustomerName(),
-                    booking.getFormattedBookedAt(), Event.formatRM(booking.getPrice()));
+                    booking.getFormattedBookedAt(), Event.formatRM(booking.getPrice()), status);
         }
 
         // 2. Group bookings by customer (case-insensitive).
@@ -169,7 +218,8 @@ public class BookingService {
         }
 
         System.out.println("\n---------- AMOUNT PER CUSTOMER ----------");
-        BigDecimal totalRevenue = BigDecimal.ZERO;
+        BigDecimal totalRevenue = BigDecimal.ZERO;   // paid bookings only
+        BigDecimal unpaidAmount = BigDecimal.ZERO;   // bookings still waiting for payment
 
         for (List<Booking> customerBookings : bookingsByCustomer.values()) {
             String displayName = customerBookings.get(0).getCustomerName();  // first spelling used
@@ -179,18 +229,23 @@ public class BookingService {
             for (Booking booking : customerBookings) {
                 seats.add(booking.getSeatNumber());
                 customerTotal = customerTotal.add(booking.getPrice());
+
+                if (paidBookings.contains(booking)) {
+                    totalRevenue = totalRevenue.add(booking.getPrice());
+                } else {
+                    unpaidAmount = unpaidAmount.add(booking.getPrice());
+                }
             }
             Collections.sort(seats);
 
             System.out.printf("%-" + nameWidth + "s  Seats %-12s %d x %s = %s%n",
                     displayName, seats, seats.size(),
                     Event.formatRM(Event.SEAT_PRICE), Event.formatRM(customerTotal));
-
-            totalRevenue = totalRevenue.add(customerTotal);
         }
 
-        // 3. Grand total for the event
+        // 3. Grand totals for the event
         System.out.println("TOTAL REVENUE: " + Event.formatRM(totalRevenue));
+        System.out.println("UNPAID AMOUNT: " + Event.formatRM(unpaidAmount));
         System.out.println("===================================");
     }
 
