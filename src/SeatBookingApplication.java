@@ -273,11 +273,23 @@ public class SeatBookingApplication {
                 return;
             }
 
+            // Remember whether it was paid, because cancelling removes it from the paid list
+            boolean wasPaid = bookingService.isPaid(booking);
+
             // Run the cancellation on its own thread, then wait for it before showing the menu
             Thread cancellationThread = new Thread(
                     new CancellationTask(bookingService, customerName, seatNumber), "Cancellation");
             cancellationThread.start();
             cancellationThread.join();
+
+            // Refund only if the booking was really cancelled and had been paid.
+            // No join(): the refund runs in the background so the menu stays usable.
+            boolean wasCancelled = !bookingService.getBookings().contains(booking);
+            if (wasCancelled && wasPaid) {
+                Thread refundThread = new Thread(new RefundTask(booking), "Refund");
+                refundThread.start();
+                refundThread.join();
+            }
 
         } catch (InvalidBookingException e) {
             System.out.println("Cancellation failed: " + e.getMessage());
